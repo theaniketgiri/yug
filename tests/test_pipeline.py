@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 import torch
 
-from yug import QuantileForecast, YugConfig, YugPipeline
+from yug import InferenceConfig, QuantileForecast, YugConfig, YugPipeline
+from yug.forecaster import _MultivariateInferenceDataset
 from yug.pipeline import _unit_scale_affine
 
 
@@ -205,6 +206,23 @@ def test_constant_context_ignores_missing_values(pipeline):
     flat[[0, 10, 40]] = np.nan
     values = pipeline.predict(flat, 8, num_samples=4, seed=0).values
     assert (values == 3.0).all()
+
+
+@pytest.mark.parametrize("engine", ["cached", "exact"])
+@pytest.mark.parametrize("bad", [np.inf, -np.inf])
+def test_infinite_values_forecast_like_nans(pipeline, series, engine, bad):
+    """``+inf`` / ``-inf`` must be treated as missing, matching the same NaN series."""
+    with_inf = series.copy()
+    with_nan = series.copy()
+    with_inf[[10, 40]] = bad
+    with_nan[[10, 40]] = np.nan
+    forecast_inf = pipeline.predict(
+        with_inf, 16, num_samples=4, seed=7, engine=engine
+    ).values
+    forecast_nan = pipeline.predict(
+        with_nan, 16, num_samples=4, seed=7, engine=engine
+    ).values
+    assert np.array_equal(forecast_inf, forecast_nan)
 
 
 def test_constant_check_sees_the_whole_series_not_just_the_window(pipeline, series):
@@ -420,6 +438,28 @@ def test_all_missing_target_with_covariates_is_forecast(pipeline, series):
     stack = np.stack([np.full_like(series, np.nan), series])
     values = pipeline.predict([stack], 16, num_samples=4, seed=0).values
     assert np.isfinite(values).all()
+
+
+def test_infinite_covariates_match_nan_masks_and_forecasts(pipeline, series, tiny_config):
+    """Infinite target/covariate entries must mask and forecast like NaN."""
+    stack_inf = np.stack([series, np.roll(series, 3)]).astype(np.float32)
+    stack_nan = stack_inf.copy()
+    stack_inf[0, 10] = np.inf
+    stack_inf[1, 12] = -np.inf
+    stack_nan[0, 10] = np.nan
+    stack_nan[1, 12] = np.nan
+
+    cfg = InferenceConfig.from_model_config(tiny_config, device="cpu")
+    inf_item = _MultivariateInferenceDataset([{"target": stack_inf, "freq": "D"}], cfg)[0]
+    nan_item = _MultivariateInferenceDataset([{"target": stack_nan, "freq": "D"}], cfg)[0]
+    assert np.array_equal(inf_item["mask"], nan_item["mask"])
+    assert np.array_equal(inf_item["patches"], nan_item["patches"])
+    assert inf_item["mask"][0].reshape(-1)[10] == 0
+    assert inf_item["mask"][1].reshape(-1)[12] == 0
+
+    forecast_inf = pipeline.predict([stack_inf], 16, num_samples=4, seed=7).values
+    forecast_nan = pipeline.predict([stack_nan], 16, num_samples=4, seed=7).values
+    assert np.array_equal(forecast_inf, forecast_nan)
 
 
 def test_all_missing_series_does_not_disturb_its_neighbours(pipeline, series):
