@@ -83,6 +83,19 @@ def test_patchify_marks_nans_invalid_and_zeroes_them():
     assert mask.tolist() == [[[True, False], [True, True]]]
 
 
+@pytest.mark.parametrize("bad", [np.inf, -np.inf])
+def test_patchify_marks_infinities_invalid_and_zeroes_them(bad):
+    """``+inf`` / ``-inf`` are missing values, same as NaN: zeroed and masked out."""
+    inf_arr = np.array([[1.0, bad, 3.0, 4.0]], dtype=np.float32)
+    nan_arr = np.array([[1.0, np.nan, 3.0, 4.0]], dtype=np.float32)
+    inf_values, inf_mask = patchify(inf_arr, 2)
+    nan_values, nan_mask = patchify(nan_arr, 2)
+    assert inf_values[0, 0, 1] == 0.0
+    assert inf_mask.tolist() == [[[True, False], [True, True]]]
+    assert np.array_equal(inf_values, nan_values)
+    assert np.array_equal(inf_mask, nan_mask)
+
+
 def test_patchify_refuses_a_misaligned_series():
     with pytest.raises(ValueError, match="multiple of patch_len"):
         patchify(np.zeros((1, 20), dtype=np.float32), 16)
